@@ -1,1 +1,35 @@
-# langdar
+# Langdar
+
+Shazam for languages: tap, let it listen for 8 seconds, and Langdar tells which language is being spoken nearby. No translation.
+
+**Try it:** https://vitalik-svt.github.io/langdar/ (on iPhone: ⋯ → Share → Add to Home Screen).
+
+## Privacy
+- Audio is processed on the device only. It is never stored and never sent anywhere.
+- No backend, no accounts, no analytics.
+- History keeps only the language and time of the last 10 answers, in the browser's local storage.
+- The site, the library and the models are downloaded from GitHub Pages, jsDelivr and Hugging Face. They see the visitor's IP like any website; audio and results never go to them.
+- Record people only with their consent.
+
+## How it works
+Two models run in the browser (WebAssembly, in a Web Worker) on the same 8-second clip:
+- [Whisper base](https://huggingface.co/onnx-community/whisper-base) (OpenAI, MIT) via [transformers.js](https://github.com/huggingface/transformers.js) 4.3.2. It gives language probabilities from one decoder step and a short transcription of the heard words.
+- [VoxLingua107 ECAPA-TDNN](https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa) (SpeechBrain, Apache 2.0; [ONNX export](https://huggingface.co/polvallverdu/voxlingua107-onnx)), a classifier over 107 languages.
+
+Their distributions are combined with a geometric mean. The answer is confident when both models' top pick agrees or the combined top score is at least 70%; otherwise it says "Not sure" and shows the best guesses. The first run downloads about 200 MB, which the browser then caches.
+
+## Files
+- `index.html`, `style.css`: the screens.
+- `app.js`: recording, answer, history, Info.
+- `worker.js`: the models and the language decision.
+- `languages.js`: language names and facts. Figures are approximate.
+- `manifest.webmanifest`, `icons/`: installable web app.
+
+## Run locally
+```bash
+python3 -m http.server 8765
+```
+Then open http://localhost:8765. The microphone needs `localhost` or HTTPS.
+
+## Deploy
+GitHub Pages serves the repository root as is; there is no build step.
