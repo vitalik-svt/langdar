@@ -1,0 +1,121 @@
+// Langdar detection worker: Whisper base + VoxLingua107 ECAPA, fused into one language answer.
+// Runs off the main thread so the UI never freezes. Audio arrives as 16 kHz mono Float32Array and is never stored.
+import {
+  env,
+  AutoProcessor,
+  WhisperForConditionalGeneration,
+  PreTrainedModel,
+  Tensor,
+  softmax,
+} from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
+
+env.allowLocalModels = false;
+// Let ONNX Runtime fetch its .wasm by URL (streaming compile, browser HTTP cache) instead of from Cache Storage as an
+// ArrayBuffer: with the latter, the first detection after a reload ran ~7x slower (22 s vs 3 s in Chrome).
+env.useWasmCache = false;
+
+const WHISPER = { id: 'onnx-community/whisper-base', revision: '27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c' };
+const ECAPA = { id: 'polvallverdu/voxlingua107-onnx', revision: '80978d1e54491a9e05d4512e41b54626b87803f2' };
+// Output order of the ECAPA model (lang_map.json of the pinned revision).
+const ECAPA_CODES = ('ab af am ar as az ba be bg bn bo br bs ca ceb cs cy da de el en eo es et eu fa fi fo fr gl gn gu gv ' +
+  'ha haw hi hr ht hu hy ia id is it iw ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no ' +
+  'oc pa pl ps pt ro ru sa sco sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt uk ur uz vi war yi yo zh')
+  .split(' ').map((c) => (c === 'iw' ? 'he' : c)); // same code as Whisper uses for Hebrew
+const EXPECTED_BYTES = 165e6; // ~77 MB Whisper int8 + ~87 MB ECAPA; only for a smooth progress bar
+
+const QUIET_RMS = 1e-4; // digital silence only: quiet distant speech must still go through
+const CONFIDENT_P = 0.7; // fused top-1 at or above this is confident even if the models disagree
+const FLOOR = 1e-4;
+
+let loading = null;
+let processor, whisper, ecapa, whisperLangs, sot;
+
+const loaded = new Map();
+function onProgress(p) {
+  if (p.status !== 'progress' || !p.total) return;
+  loaded.set(p.file + p.name, [p.loaded, p.total]);
+  let got = 0, total = 0;
+  for (const [l, t] of loaded.values()) { got += l; total += t; }
+  postMessage({ type: 'progress', pct: Math.min(99, Math.floor((100 * got) / Math.max(total, EXPECTED_BYTES))) });
+}
+
+function load() {
+  loading ??= (async () => {
+    const opts = { device: 'wasm', progress_callback: onProgress };
+    [processor, whisper, ecapa] = await Promise.all([
+      AutoProcessor.from_pretrained(WHISPER.id, { revision: WHISPER.revision }),
+      WhisperForConditionalGeneration.from_pretrained(WHISPER.id, {
+        ...opts, revision: WHISPER.revision, dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' },
+      }),
+      PreTrainedModel.from_pretrained(ECAPA.id, {
+        ...opts, revision: ECAPA.revision, config: { model_type: 'custom' }, subfolder: '',
+        model_file_name: 'voxlingua107', dtype: 'fp32',
+      }),
+    ]);
+    // Let generate() reuse the encoder output we already computed (pinned 4.3.2 drops unknown inputs otherwise).
+    whisper.forward_params.push('encoder_outputs');
+    const gc = whisper.generation_config;
+    whisperLangs = Object.entries(gc.lang_to_id).map(([tok, id]) => [tok.slice(2, -2), id]); // '<|en|>' -> 'en'
+    sot = gc.decoder_start_token_id;
+    postMessage({ type: 'ready' });
+  })();
+  loading.catch(() => { loading = null; }); // allow a retry after a failed download
+  return loading;
+}
+
+const top = (dist) => Object.entries(dist).sort((a, b) => b[1] - a[1]);
+
+async function detect(samples) {
+  let sum = 0;
+  for (const x of samples) sum += x * x;
+  if (Math.sqrt(sum / samples.length) < QUIET_RMS) return { quiet: true };
+
+  // Whisper: encoder once; one decoder step after <|startoftranscript|> gives the language distribution.
+  const { input_features } = await processor(samples);
+  const encOut = await whisper.sessions.model.run({ input_features: input_features.ort_tensor });
+  const enc = new Tensor(encOut.last_hidden_state);
+  const step = await whisper({
+    encoder_outputs: enc,
+    decoder_input_ids: new Tensor('int64', BigInt64Array.from([BigInt(sot)]), [1, 1]),
+  });
+  const V = step.logits.dims.at(-1);
+  const row = step.logits.data.subarray(step.logits.data.length - V);
+  const pw = softmax(whisperLangs.map(([, id]) => row[id]));
+  const w = Object.fromEntries(whisperLangs.map(([code], i) => [code, pw[i]]));
+
+  // ECAPA: a pure language classifier over 107 languages (fbank features are computed inside the graph).
+  const e = Object.fromEntries(
+    softmax(Array.from((await ecapa({ audio: new Tensor('float32', samples, [1, samples.length]) })).logits.data))
+      .map((p, i) => [ECAPA_CODES[i], p]),
+  );
+
+  // Fusion: normalised geometric mean; agreement or a high fused score makes the answer confident.
+  const fused = {};
+  let z = 0;
+  for (const code of ECAPA_CODES) z += fused[code] = Math.sqrt(Math.max(w[code] ?? 0, FLOOR) * Math.max(e[code], FLOOR));
+  for (const code in fused) fused[code] /= z;
+  const ranked = top(fused);
+  const confident = top(w)[0][0] === top(e)[0][0] || ranked[0][1] >= CONFIDENT_P;
+
+  let words = '';
+  const lang = ranked[0][0];
+  if (confident && lang in w) {
+    const ids = await whisper.generate({
+      inputs: input_features, encoder_outputs: enc, language: lang, task: 'transcribe', max_new_tokens: 24,
+    });
+    words = processor.tokenizer.batch_decode(ids, { skip_special_tokens: true })[0].trim();
+  }
+  return { top3: ranked.slice(0, 3).map(([code, p]) => ({ code, p })), confident, words };
+}
+
+onmessage = async ({ data }) => {
+  try {
+    if (data.type === 'load') await load();
+    if (data.type === 'detect') {
+      await load();
+      postMessage({ type: 'result', id: data.id, ...(await detect(data.samples)) });
+    }
+  } catch (err) {
+    postMessage({ type: 'error', id: data.id, message: String(err?.message ?? err) });
+  }
+};
