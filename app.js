@@ -13,7 +13,7 @@ const $ = (id) => document.getElementById(id);
 const ui = {
   listen: $('listen'), label: $('listen-label'), status: $('status'), hint: $('hint'),
   answer: $('answer'), title: $('answer-title'), langs: $('langs'),
-  wordsBox: $('words-box'), words: $('words'), factsBox: $('facts-box'), factsTitle: $('facts-title'), facts: $('facts'),
+  wordsBox: $('words-box'), words: $('words'), speed: $('speed'), factsBox: $('facts-box'), factsTitle: $('facts-title'), facts: $('facts'),
   ok: $('ok'), info: $('info'), history: $('history'), historyList: $('history-list'), historyEmpty: $('history-empty'),
   infoBtn: $('info-btn'), historyBtn: $('history-btn'),
 };
@@ -42,6 +42,7 @@ let onModelProgress = null;
 
 worker.onmessage = ({ data }) => {
   if (data.type === 'progress') { downloadPct = data.pct; onModelProgress?.(); return; }
+  if (data.type === 'words') { showWords(data); return; }
   if (data.type === 'ready') { models = 'ready'; onModelProgress?.(); return; }
   if (data.type === 'error' && !data.id) { models = 'idle'; onModelProgress?.(new Error(data.message)); return; }
   const p = pending.get(data.id);
@@ -54,9 +55,9 @@ worker.onerror = (e) => {
   pending.clear();
 };
 
-function loadModels() {
-  if (models !== 'idle') return;
-  models = 'loading';
+// Every tap: the first one starts the ~100 MB download; each one has the worker load its first model while we record.
+function prepareModels() {
+  if (models === 'idle') models = 'loading';
   worker.postMessage({ type: 'load' });
 }
 
@@ -112,6 +113,7 @@ class UserError extends Error {}
 
 // ---- Main flow ----
 let busy = false;
+let wordsRunning = false; // the worker still picks out the words of the last answer: keep the memory check on
 
 function setStatus(text) { ui.status.textContent = text; }
 
@@ -132,7 +134,7 @@ async function listen() {
   busy = true;
   try { localStorage.setItem(BUSY_KEY, '1'); } catch { /* storage off */ }
   closeAnswer();
-  loadModels(); // first tap starts the ~100 MB download, in parallel with the recording
+  prepareModels();
   ui.listen.disabled = true;
   ui.listen.style.setProperty('--listen-ms', `${LISTEN_MS}ms`);
   ui.listen.classList.add('listening');
@@ -140,13 +142,17 @@ async function listen() {
   setStatus('Hold the phone towards the voices.');
   try {
     const blob = await record();
+    const heard = performance.now();
     ui.listen.classList.remove('listening');
     ui.listen.classList.add('thinking');
     ui.label.textContent = 'Thinking…';
     const samples = await decode(blob);
     if (models !== 'ready') await waitForModels();
     setStatus('Comparing with 107 languages…');
-    showAnswer(await detect(samples));
+    const res = await detect(samples);
+    wordsRunning = Boolean(res.words);
+    speed = res.ms ? { ...res.ms, id: res.id, answer: performance.now() - heard } : null;
+    showAnswer(res);
     setStatus('Tap to listen again.');
   } catch (err) {
     setStatus(err instanceof UserError ? err.message : `Something went wrong: ${err.message}`);
@@ -155,7 +161,7 @@ async function listen() {
     ui.label.textContent = 'Tap to listen';
     ui.listen.disabled = false;
     busy = false;
-    try { localStorage.removeItem(BUSY_KEY); } catch { /* storage off */ }
+    if (!wordsRunning) try { localStorage.removeItem(BUSY_KEY); } catch { /* storage off */ }
   }
 }
 
@@ -168,7 +174,11 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+// The answer comes first; the heard words follow a moment later (showWords).
+let shown = null; // { id, code } of a confident answer on screen that still waits for its words
+
 function showAnswer(res) {
+  shown = null;
   ui.langs.replaceChildren();
   ui.wordsBox.hidden = true;
   ui.factsBox.hidden = true;
@@ -190,9 +200,11 @@ function showAnswer(res) {
     }
     if (res.confident) {
       const code = res.top3[0].code;
-      if (res.words && wordsLookRight(code, res.words)) {
-        ui.words.textContent = res.words;
-        ui.words.lang = isoCode(code);
+      if (res.words) {
+        shown = { id: res.id, code };
+        ui.words.textContent = 'Picking out words…';
+        ui.words.classList.add('pending');
+        ui.words.removeAttribute('lang');
         ui.wordsBox.hidden = false;
       }
       showFacts(code);
@@ -202,6 +214,19 @@ function showAnswer(res) {
   ui.answer.hidden = false;
   ui.answer.querySelector('.sheet-body').scrollTop = 0;
   ui.ok.focus();
+}
+
+function showWords({ id, text, ms }) {
+  wordsRunning = false;
+  if (!busy) try { localStorage.removeItem(BUSY_KEY); } catch { /* storage off */ } // a new check keeps its own
+  if (speed && speed.id === id) speed.words = ms;
+  if (!shown || shown.id !== id) return; // the answer was closed or replaced
+  const { code } = shown;
+  shown = null;
+  if (!text || !wordsLookRight(code, text)) { ui.wordsBox.hidden = true; return; }
+  ui.words.textContent = text;
+  ui.words.classList.remove('pending');
+  ui.words.lang = isoCode(code);
 }
 
 function showFacts(code) {
@@ -228,7 +253,22 @@ function showFacts(code) {
   ui.factsBox.hidden = false;
 }
 
-function closeAnswer() { ui.answer.hidden = true; }
+function closeAnswer() {
+  ui.answer.hidden = true;
+  shown = null;
+}
+
+// ---- Speed of the last check, at the end of Info: to see where the time goes on a phone ----
+let speed = null;
+const sec = (ms) => `${(ms / 1000).toFixed(1)} s`;
+function renderSpeed() {
+  if (!speed) return;
+  const { answer, words, wait, ecapa, whisperLoad, whisper } = speed;
+  ui.speed.textContent = `Last check on this device: the answer came ${sec(answer)} after listening`
+    + (words != null ? `, the words ${sec(words)} later` : '')
+    + `. Waiting for models ${sec(wait)}, language classifier ${sec(ecapa)}, loading Whisper ${sec(whisperLoad)}, Whisper ${sec(whisper)}.`;
+  ui.speed.hidden = false;
+}
 
 // ---- History: last 10 confident answers, language + time only, this device only ----
 function readHistory() {
@@ -258,6 +298,7 @@ function toggleScreen(screen, btn) {
   }
   if (open) {
     if (screen === ui.history) renderHistory();
+    if (screen === ui.info) renderSpeed();
     screen.hidden = false;
     screen.scrollTop = 0;
     btn.setAttribute('aria-expanded', 'true');
@@ -287,11 +328,12 @@ if (switchedToLite) {
 // Debug hook for local tests only (http://localhost): run the detector on a clip URL and show the answer.
 if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
   window.langdarTest = async (url) => {
-    loadModels();
+    prepareModels();
     const samples = await decode(await (await fetch(url)).blob(), 0);
     if (models !== 'ready') await waitForModels();
     const t = performance.now();
     const res = await detect(samples.slice(0, 16000 * 8));
+    speed = res.ms ? { ...res.ms, id: res.id, answer: performance.now() - t } : null;
     showAnswer(res);
     setStatus('Tap to listen again.');
     return { ms: Math.round(performance.now() - t), ...res };
