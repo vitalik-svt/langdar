@@ -5,7 +5,9 @@ const MIN_SECONDS = 6; // shorter decoded clip = broken recording (iOS 26.0–26
 const HISTORY_KEY = 'langdar.history';
 const HISTORY_MAX = 10;
 const BUSY_KEY = 'langdar.busy'; // set while a check runs; still set on load = the browser reloaded the page mid-check
-const LITE_KEY = 'langdar.lite'; // set after such a reload: use the smaller Whisper model on this device from now on
+// Set after such a reload: use the smaller Whisper model on this device from now on. Renamed when the models shrank,
+// so that every phone tries the default model again.
+const LITE_KEY = 'langdar.lite2';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -130,7 +132,7 @@ async function listen() {
   busy = true;
   try { localStorage.setItem(BUSY_KEY, '1'); } catch { /* storage off */ }
   closeAnswer();
-  loadModels(); // first tap starts the ~170 MB download, in parallel with the recording
+  loadModels(); // first tap starts the ~100 MB download, in parallel with the recording
   ui.listen.disabled = true;
   ui.listen.style.setProperty('--listen-ms', `${LISTEN_MS}ms`);
   ui.listen.classList.add('listening');

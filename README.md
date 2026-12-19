@@ -16,13 +16,21 @@ Two models run in the browser (WebAssembly, in a Web Worker) on the same 8-secon
 - [Whisper base](https://huggingface.co/onnx-community/whisper-base) (OpenAI, MIT) via [transformers.js](https://github.com/huggingface/transformers.js) 4.3.2. It gives language probabilities from one decoder step and a short transcription of the heard words.
 - [VoxLingua107 ECAPA-TDNN](https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa) (SpeechBrain, Apache 2.0; [ONNX export](https://huggingface.co/polvallverdu/voxlingua107-onnx)), a classifier over 107 languages.
 
-Their distributions are combined with a geometric mean. The answer is confident when both models' top pick agrees or the combined top score is at least 70%; otherwise it says "Not sure" and shows the best guesses. The first run downloads about 170 MB, which the browser then caches. To fit the memory a phone browser allows, the two models take turns: only one is loaded at a time. If the browser still reloads the page mid-check (out of memory), Langdar switches to [Whisper tiny](https://huggingface.co/onnx-community/whisper-tiny) on that device.
+Their distributions are combined with a geometric mean. The answer is confident when both models' top pick agrees or the combined top score is at least 70%; otherwise it says "Not sure" and shows the best guesses. The first run downloads about 100 MB, which the browser then caches.
+
+To fit the memory a phone browser allows:
+- the two models take turns: only one is loaded at a time;
+- three model files are trimmed copies served from this site ([models/](models/README.md)): Whisper encoders that take the 8-second clip instead of a padded 30 s, and an 8-bit VoxLingua107 classifier;
+- ONNX Runtime's load-time graph optimizations are off for Whisper: they unpack its 8-bit weights into 32-bit copies.
+
+If the browser still reloads the page mid-check (out of memory), Langdar switches to [Whisper tiny](https://huggingface.co/onnx-community/whisper-tiny) on that device.
 
 ## Files
 - `index.html`, `style.css`: the screens.
 - `app.js`: recording, answer, history, Info.
 - `worker.js`: the models and the language decision.
 - `languages.js`: language names and facts. Figures are approximate.
+- `models/`: the trimmed model files and the script that makes them.
 - `manifest.webmanifest`, `icons/`: installable web app.
 
 ## Run locally
