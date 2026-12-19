@@ -4,6 +4,8 @@ const LISTEN_MS = 8000;
 const MIN_SECONDS = 6; // shorter decoded clip = broken recording (iOS 26.0–26.1 MediaRecorder bug)
 const HISTORY_KEY = 'langdar.history';
 const HISTORY_MAX = 10;
+const BUSY_KEY = 'langdar.busy'; // set while a check runs; still set on load = the browser reloaded the page mid-check
+const LITE_KEY = 'langdar.lite'; // set after such a reload: use the smaller Whisper model on this device from now on
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -14,8 +16,22 @@ const ui = {
   infoBtn: $('info-btn'), historyBtn: $('history-btn'),
 };
 
+// ---- Memory check: a phone browser reloads a page that uses too much memory, without any error ----
+let crashed = false;
+let switchedToLite = false;
+let lite = false;
+try {
+  crashed = localStorage.getItem(BUSY_KEY) !== null;
+  localStorage.removeItem(BUSY_KEY);
+  if (crashed && localStorage.getItem(LITE_KEY) === null) {
+    localStorage.setItem(LITE_KEY, '1');
+    switchedToLite = true;
+  }
+  lite = localStorage.getItem(LITE_KEY) !== null;
+} catch { /* storage off: always the default model */ }
+
 // ---- Worker with both models ----
-const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+const worker = new Worker(new URL(lite ? './worker.js?lite' : './worker.js', import.meta.url), { type: 'module' });
 let models = 'idle'; // idle | loading | ready
 let downloadPct = 0;
 let nextId = 1;
@@ -112,8 +128,9 @@ function waitForModels() {
 async function listen() {
   if (busy) return;
   busy = true;
+  try { localStorage.setItem(BUSY_KEY, '1'); } catch { /* storage off */ }
   closeAnswer();
-  loadModels(); // first tap starts the ~200 MB download, in parallel with the recording
+  loadModels(); // first tap starts the ~170 MB download, in parallel with the recording
   ui.listen.disabled = true;
   ui.listen.style.setProperty('--listen-ms', `${LISTEN_MS}ms`);
   ui.listen.classList.add('listening');
@@ -136,6 +153,7 @@ async function listen() {
     ui.label.textContent = 'Tap to listen';
     ui.listen.disabled = false;
     busy = false;
+    try { localStorage.removeItem(BUSY_KEY); } catch { /* storage off */ }
   }
 }
 
@@ -257,6 +275,12 @@ document.addEventListener('keydown', (e) => {
 
 // iOS Safari only: suggest installing first (the Home Screen app keeps its own storage).
 if (navigator.standalone === false) ui.hint.hidden = false;
+
+if (switchedToLite) {
+  setStatus("The last check didn't finish: the phone ran short of memory. Langdar switched to a lighter model. Tap to try again.");
+} else if (crashed) {
+  setStatus("The last check didn't finish: the phone ran short of memory. Close other apps and tabs, then try again.");
+}
 
 // Debug hook for local tests only (http://localhost): run the detector on a clip URL and show the answer.
 if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
