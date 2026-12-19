@@ -15,22 +15,36 @@ env.allowLocalModels = false;
 env.useWasmCache = false;
 
 // worker.js?lite: app.js asks for it after the phone once reloaded the page mid-check (out of memory).
-// Whisper tiny needs ~80 MB less memory than base but is less sure about some languages, e.g. Georgian.
+// Whisper tiny needs less memory than base but is less sure about some languages, e.g. Georgian.
 const LITE = new URL(location.href).searchParams.has('lite');
 const WHISPER = LITE
-  ? { id: 'onnx-community/whisper-tiny', revision: 'ff4177021cc41f7db950912b73ea4fdf7d01d8e7' }
-  : { id: 'onnx-community/whisper-base', revision: '27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c' };
+  ? { id: 'onnx-community/whisper-tiny', revision: 'ff4177021cc41f7db950912b73ea4fdf7d01d8e7', encoder: 'whisper-tiny-encoder-8s.onnx' }
+  : { id: 'onnx-community/whisper-base', revision: '27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c', encoder: 'whisper-base-encoder-8s.onnx' };
 const ECAPA = { id: 'polvallverdu/voxlingua107-onnx', revision: '80978d1e54491a9e05d4512e41b54626b87803f2' };
+
+// Three model files come from this site instead of Hugging Face (models/README.md): Whisper encoders that take the
+// 8 s clip instead of a padded 30 s, and an int8 ECAPA (24 MB instead of 87 MB). Their dtypes below give them cache
+// keys of their own, so a phone that cached the original files does not reuse them.
+const hub = (m, path) => `https://huggingface.co/${m.id}/resolve/${m.revision}/${path}`;
+const SITE_FILES = new Map([
+  [hub(WHISPER, 'onnx/encoder_model_uint8.onnx'), WHISPER.encoder],
+  [hub(ECAPA, 'voxlingua107_int8.onnx'), 'voxlingua107-int8.onnx'],
+]);
+const hubFetch = env.fetch;
+env.fetch = (url, init) => hubFetch(
+  SITE_FILES.has(url) ? new URL(`./models/${SITE_FILES.get(url)}`, import.meta.url).href : url, init);
+
 // Output order of the ECAPA model (lang_map.json of the pinned revision).
 const ECAPA_CODES = ('ab af am ar as az ba be bg bn bo br bs ca ceb cs cy da de el en eo es et eu fa fi fo fr gl gn gu gv ' +
   'ha haw hi hr ht hu hy ia id is it iw ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no ' +
   'oc pa pl ps pt ro ru sa sco sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt uk ur uz vi war yi yo zh')
   .split(' ').map((c) => (c === 'iw' ? 'he' : c)); // same code as Whisper uses for Hebrew
-const EXPECTED_BYTES = LITE ? 128e6 : 165e6; // Whisper int8 (41 or 77 MB) + ECAPA (87 MB); only for a smooth progress bar
+const EXPECTED_BYTES = LITE ? 66e6 : 102e6; // Whisper (41 or 77 MB) + ECAPA (24 MB); only for a smooth progress bar
 
 const QUIET_RMS = 1e-4; // digital silence only: quiet distant speech must still go through
 const CONFIDENT_P = 0.7; // fused top-1 at or above this is confident even if the models disagree
 const FLOOR = 1e-4;
+const WINDOW_FRAMES = 800; // Whisper encoder input: 8 s at 100 mel frames per second
 
 let loading = null;
 let processor, whisperLangs, sot;
@@ -49,12 +63,15 @@ function onProgress(p) {
 // same with Whisper. After the first download both come from the browser cache.
 const loadEcapa = () => PreTrainedModel.from_pretrained(ECAPA.id, {
   device: 'wasm', progress_callback: onProgress, revision: ECAPA.revision,
-  config: { model_type: 'custom' }, subfolder: '', model_file_name: 'voxlingua107', dtype: 'fp32',
+  config: { model_type: 'custom' }, subfolder: '', model_file_name: 'voxlingua107', dtype: 'int8',
 });
 async function loadWhisper() {
   const m = await WhisperForConditionalGeneration.from_pretrained(WHISPER.id, {
     device: 'wasm', progress_callback: onProgress, revision: WHISPER.revision,
-    dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' },
+    dtype: { encoder_model: 'uint8', decoder_model_merged: 'q8' },
+    // ONNX Runtime's load-time optimizations unpack the decoder's 8-bit word table into 32-bit copies: with them the
+    // memory peak of a check in Chrome is 366 MB instead of 272, too much for an iPhone. Without them Whisper is ~15% slower.
+    session_options: { graphOptimizationLevel: 'disabled' },
   });
   // Let generate() reuse the encoder output we already computed (pinned 4.3.2 drops unknown inputs otherwise).
   m.forward_params.push('encoder_outputs');
@@ -94,7 +111,8 @@ async function detect(samples) {
       .map((p, i) => [ECAPA_CODES[i], p]),
   ));
 
-  const { input_features } = await processor(samples);
+  // The processor pads to 30 s; the encoder from this site takes just the 8 s window (a shorter clip stays padded).
+  const input_features = (await processor(samples)).input_features.slice(null, null, [0, WINDOW_FRAMES]);
   return withModel(loadWhisper, async (whisper) => {
     // Whisper: encoder once; one decoder step after <|startoftranscript|> gives the language distribution.
     const encOut = await whisper.sessions.model.run({ input_features: input_features.ort_tensor });
