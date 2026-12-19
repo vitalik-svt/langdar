@@ -61,11 +61,11 @@
       <li>Audio is processed on your device only. It is never stored and never sent anywhere.</li>
       <li>No accounts, no analytics, no tracking, no personalisation, no processing on servers.</li>
       <li>History keeps only the language and the time of your last 10 confident answers, on this device only.</li>
-      <li>The app, the speech library and the two language models are downloaded from GitHub Pages, jsDelivr and Hugging Face. Like any website, they see your IP address. Your audio and results never go to them.</li>
+      <li>The app, the speech library and the models are downloaded from GitHub Pages, jsDelivr and Hugging Face. Like any website, they see your IP address. Your audio and results never go to them.</li>
     </ul>
 
     <h3>How it works</h3>
-    <p>Two open models listen to the same clip: <a href="https://huggingface.co/onnx-community/whisper-base" target="_blank" rel="noopener">Whisper base</a> (OpenAI, MIT licence) and a <a href="https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa" target="_blank" rel="noopener">VoxLingua107 language classifier</a> (SpeechBrain, Apache 2.0). Their answers are combined. When they don't agree well enough, Langdar says “Not sure”. Results are a guess and can be wrong, especially in noise or between close languages. To fit a phone, the models are trimmed copies, and if a phone still runs short of memory, Langdar switches to the smaller Whisper tiny. The first run downloads about 100 MB; after that it works from your device’s cache.</p>
+    <p>Two open models listen to the same clip: <a href="https://huggingface.co/onnx-community/whisper-base" target="_blank" rel="noopener">Whisper base</a> (OpenAI, MIT licence) and a <a href="https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa" target="_blank" rel="noopener">VoxLingua107 language classifier</a> (SpeechBrain, Apache 2.0). Their answers are combined. A small speech detector (<a href="https://huggingface.co/onnx-community/silero-vad" target="_blank" rel="noopener">Silero VAD</a>, MIT licence) first checks that someone is talking: music and noise alone get “Didn’t hear anyone talking”. When the models don't agree well enough, Langdar says “Not sure”. Results are a guess and can be wrong, especially in noise or between close languages. To fit a phone, the models are trimmed copies, and if a phone still runs short of memory, Langdar switches to the smaller Whisper tiny. The first run downloads about 100 MB; after that it works from your device’s cache.</p>
     <p id="speed" class="note" hidden></p>
 
     <h3>Facts</h3>

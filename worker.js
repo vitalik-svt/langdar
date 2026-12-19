@@ -1,4 +1,5 @@
 // Langdar detection worker: Whisper (base, or tiny on a device short of memory) + VoxLingua107 ECAPA, fused into one answer.
+// A speech detector (Silero VAD) first checks that someone is talking and gives ECAPA just the speech.
 // Runs off the main thread so the UI never freezes. Audio arrives as 16 kHz mono Float32Array and is never stored.
 import {
   env,
@@ -21,6 +22,7 @@ const WHISPER = LITE
   ? { id: 'onnx-community/whisper-tiny', revision: 'ff4177021cc41f7db950912b73ea4fdf7d01d8e7', encoder: 'whisper-tiny-encoder-8s.onnx' }
   : { id: 'onnx-community/whisper-base', revision: '27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c', encoder: 'whisper-base-encoder-8s.onnx' };
 const ECAPA = { id: 'polvallverdu/voxlingua107-onnx', revision: '80978d1e54491a9e05d4512e41b54626b87803f2' };
+const VAD = { id: 'onnx-community/silero-vad', revision: 'e71cae966052b992a7eca6b17738916ce0eca4ec' };
 
 // Three model files come from this site instead of Hugging Face (models/README.md): Whisper encoders that take the
 // 8 s clip instead of a padded 30 s, and an int8 ECAPA (24 MB instead of 87 MB). Their dtypes below give them cache
@@ -39,9 +41,18 @@ const ECAPA_CODES = ('ab af am ar as az ba be bg bn bo br bs ca ceb cs cy da de 
   'ha haw hi hr ht hu hy ia id is it iw ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no ' +
   'oc pa pl ps pt ro ru sa sco sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt uk ur uz vi war yi yo zh')
   .split(' ').map((c) => (c === 'iw' ? 'he' : c)); // same code as Whisper uses for Hebrew
-const EXPECTED_BYTES = LITE ? 66e6 : 102e6; // Whisper (41 or 77 MB) + ECAPA (24 MB); only for a smooth progress bar
+const EXPECTED_BYTES = LITE ? 68e6 : 104e6; // Whisper (41 or 77 MB) + ECAPA (24 MB) + VAD (2 MB); only for a smooth progress bar
 
 const QUIET_RMS = 1e-4; // digital silence only: quiet distant speech must still go through
+// Speech detector. On the test clips it drops music and noise, and ECAPA picks the right language more often in noise
+// when it hears just the speech (Whisper does not: it gets the whole clip). It hears the clip at a fixed loudness, so far
+// voices count too.
+const FRAME = 512; // Silero's frame at 16 kHz (32 ms); each one also gets the 64 samples before it as context
+const CONTEXT = 64;
+const SPEECH_P = 0.5; // Silero's own default threshold
+const VAD_RMS = 0.05; // about -26 dBFS
+const SPEECH_PAD = 3; // frames kept on each side of a speech frame (~0.1 s), so word edges are not cut
+const MIN_SPEECH_S = 1; // less than this is no speech
 // When is an answer confident (otherwise "Not sure" with the best guesses). Tuned on the test clips with street-like
 // noise, where the looser rule "fused >= 70% is enough" gave Welsh for Georgian and Galician for Spanish.
 const AGREE_P = 0.5; // both models pick the language and the fused score is at least this
@@ -51,7 +62,7 @@ const FLOOR = 1e-4;
 const WINDOW_FRAMES = 800; // Whisper encoder input: 8 s at 100 mel frames per second
 
 let loading = null;
-let processor, whisperLangs, sot;
+let processor, whisperLangs, sot, vad;
 
 const loaded = new Map();
 function onProgress(p) {
@@ -65,6 +76,10 @@ function onProgress(p) {
 // iPhone Safari reloads a tab that uses too much memory, and a model briefly takes about twice its size while it
 // loads. So only one model is in memory at a time: each detection runs ECAPA and frees it, then does the same with
 // Whisper. After the first download both come from the browser cache.
+// The speech detector is tiny (2 MB), so it stays loaded.
+const loadVad = () => PreTrainedModel.from_pretrained(VAD.id, {
+  device: 'wasm', progress_callback: onProgress, revision: VAD.revision, config: { model_type: 'custom' }, dtype: 'fp32',
+});
 const loadEcapa = () => PreTrainedModel.from_pretrained(ECAPA.id, {
   device: 'wasm', progress_callback: onProgress, revision: ECAPA.revision,
   config: { model_type: 'custom' }, subfolder: '', model_file_name: 'voxlingua107', dtype: 'int8',
@@ -88,7 +103,8 @@ async function withModel(loadModel, use) {
 
 function load() {
   loading ??= (async () => {
-    // First tap: download both models into the cache, one after the other, and check that they load.
+    // First tap: download the models into the cache, one after the other, and check that they load.
+    vad ??= await loadVad();
     await withModel(loadEcapa, () => {});
     processor = await AutoProcessor.from_pretrained(WHISPER.id, { revision: WHISPER.revision });
     await withModel(loadWhisper, (whisper) => {
@@ -114,15 +130,46 @@ function prepare() {
 
 const top = (dist) => Object.entries(dist).sort((a, b) => b[1] - a[1]);
 
+// Just the speech of the clip (null if there is too little): Silero VAD scores every 32 ms frame.
+async function speechOnly(samples, rms) {
+  const gain = VAD_RMS / rms;
+  const n = Math.floor(samples.length / FRAME);
+  const sr = new Tensor('int64', BigInt64Array.from([16000n]), []);
+  let state = new Tensor('float32', new Float32Array(2 * 128), [2, 1, 128]);
+  let prev = new Float32Array(CONTEXT);
+  const keep = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const input = new Float32Array(CONTEXT + FRAME);
+    input.set(prev);
+    for (let j = 0; j < FRAME; j++) input[CONTEXT + j] = samples[i * FRAME + j] * gain;
+    prev = input.slice(-CONTEXT);
+    const { output, stateN } = await vad({ input: new Tensor('float32', input, [1, input.length]), sr, state });
+    state = stateN;
+    if (output.data[0] > SPEECH_P) keep.fill(1, Math.max(0, i - SPEECH_PAD), i + SPEECH_PAD + 1);
+  }
+  const kept = keep.reduce((a, b) => a + b, 0);
+  if (kept * FRAME < MIN_SPEECH_S * 16000) return null;
+  const speech = new Float32Array(kept * FRAME);
+  for (let i = 0, o = 0; i < n; i++) {
+    if (keep[i]) { speech.set(samples.subarray(i * FRAME, (i + 1) * FRAME), o); o += FRAME; }
+  }
+  return speech;
+}
+
 // Posts the language as soon as it is known, then the heard words as a second message.
-async function detect(id, samples) {
+async function detect(id, clip) {
   let sum = 0;
-  for (const x of samples) sum += x * x;
-  if (Math.sqrt(sum / samples.length) < QUIET_RMS) { postMessage({ type: 'result', id, quiet: true }); return; }
+  for (const x of clip) sum += x * x;
+  const rms = Math.sqrt(sum / clip.length);
+  if (rms < QUIET_RMS) { postMessage({ type: 'result', id, quiet: true }); return; }
 
   const ms = {}; // time of each stage, shown in the app's Info screen
   let t = performance.now();
   const lap = (stage) => { const now = performance.now(); ms[stage] = Math.round(now - t); t = now; };
+
+  const speech = await speechOnly(clip, rms);
+  lap('vad');
+  if (!speech) { postMessage({ type: 'result', id, quiet: true, noSpeech: true, ms }); return; }
 
   // ECAPA: a pure language classifier over 107 languages (fbank features are computed inside the graph).
   const ecapa = await prepare();
@@ -130,7 +177,7 @@ async function detect(id, samples) {
   lap('wait');
   let e;
   try {
-    const { logits } = await ecapa({ audio: new Tensor('float32', samples, [1, samples.length]) });
+    const { logits } = await ecapa({ audio: new Tensor('float32', speech, [1, speech.length]) });
     e = Object.fromEntries(softmax(Array.from(logits.data)).map((p, i) => [ECAPA_CODES[i], p]));
   } finally {
     await ecapa.dispose();
@@ -138,7 +185,7 @@ async function detect(id, samples) {
   lap('ecapa');
 
   // The processor pads to 30 s; the encoder from this site takes just the 8 s window (a shorter clip stays padded).
-  const input_features = (await processor(samples)).input_features.slice(null, null, [0, WINDOW_FRAMES]);
+  const input_features = (await processor(clip)).input_features.slice(null, null, [0, WINDOW_FRAMES]);
   await withModel(loadWhisper, async (whisper) => {
     lap('whisperLoad');
     // Whisper: encoder once; one decoder step after <|startoftranscript|> gives the language distribution.
