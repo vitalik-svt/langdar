@@ -42,7 +42,11 @@ const ECAPA_CODES = ('ab af am ar as az ba be bg bn bo br bs ca ceb cs cy da de 
 const EXPECTED_BYTES = LITE ? 66e6 : 102e6; // Whisper (41 or 77 MB) + ECAPA (24 MB); only for a smooth progress bar
 
 const QUIET_RMS = 1e-4; // digital silence only: quiet distant speech must still go through
-const CONFIDENT_P = 0.7; // fused top-1 at or above this is confident even if the models disagree
+// When is an answer confident (otherwise "Not sure" with the best guesses). Tuned on the test clips with street-like
+// noise, where the looser rule "fused >= 70% is enough" gave Welsh for Georgian and Galician for Spanish.
+const AGREE_P = 0.5; // both models pick the language and the fused score is at least this
+const CONFIDENT_P = 0.7; // or the models disagree, the fused score is at least this
+const SURE_P = 0.95; // and one model alone is at least this sure of it
 const FLOOR = 1e-4;
 const WINDOW_FRAMES = 800; // Whisper encoder input: 8 s at 100 mel frames per second
 
@@ -149,14 +153,15 @@ async function detect(id, samples) {
     const pw = softmax(whisperLangs.map(([, id]) => row[id]));
     const w = Object.fromEntries(whisperLangs.map(([code], i) => [code, pw[i]]));
 
-    // Fusion: normalised geometric mean; agreement or a high fused score makes the answer confident.
+    // Fusion: normalised geometric mean.
     const fused = {};
     let z = 0;
     for (const code of ECAPA_CODES) z += fused[code] = Math.sqrt(Math.max(w[code] ?? 0, FLOOR) * Math.max(e[code], FLOOR));
     for (const code in fused) fused[code] /= z;
     const ranked = top(fused);
-    const confident = top(w)[0][0] === top(e)[0][0] || ranked[0][1] >= CONFIDENT_P;
-    const lang = ranked[0][0];
+    const [lang, p] = ranked[0];
+    const agree = top(w)[0][0] === lang && top(e)[0][0] === lang;
+    const confident = (agree && p >= AGREE_P) || (p >= CONFIDENT_P && Math.max(w[lang] ?? 0, e[lang]) >= SURE_P);
     const words = confident && lang in w;
     lap('whisper');
     postMessage({ type: 'result', id, top3: ranked.slice(0, 3).map(([code, p]) => ({ code, p })), confident, words, ms });

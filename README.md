@@ -16,7 +16,7 @@ Two models run in the browser (WebAssembly, in a Web Worker) on the same 8-secon
 - [Whisper base](https://huggingface.co/onnx-community/whisper-base) (OpenAI, MIT) via [transformers.js](https://github.com/huggingface/transformers.js) 4.3.2. It gives language probabilities from one decoder step and a short transcription of the heard words.
 - [VoxLingua107 ECAPA-TDNN](https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa) (SpeechBrain, Apache 2.0; [ONNX export](https://huggingface.co/polvallverdu/voxlingua107-onnx)), a classifier over 107 languages.
 
-Their distributions are combined with a geometric mean. The answer is confident when both models' top pick agrees or the combined top score is at least 70%; otherwise it says "Not sure" and shows the best guesses. The first run downloads about 100 MB, which the browser then caches.
+Their distributions are combined with a geometric mean. The answer is confident when both models pick the same language with a combined score of at least 50%, or when they disagree but the combined score is at least 70% and one model alone is at least 95% sure; otherwise it says "Not sure" and shows the best guesses. The first run downloads about 100 MB, which the browser then caches.
 
 To fit the memory a phone browser allows:
 - the two models take turns: only one is loaded at a time;
