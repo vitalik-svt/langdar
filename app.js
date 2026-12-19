@@ -168,7 +168,7 @@ async function listen() {
     setStatus('Comparing with 107 languages…');
     const res = await detect(samples);
     wordsRunning = Boolean(res.words);
-    speed = res.ms ? { ...res.ms, id: res.id, answer: performance.now() - heard } : null;
+    if (!res.quiet) speed = { ...res.ms, id: res.id, answer: performance.now() - heard }; // a check without speech keeps the last numbers
     showAnswer(res);
     setStatus('Tap to listen again.');
   } catch (err) {
@@ -203,9 +203,11 @@ function showAnswer(res) {
   ui.langs.classList.toggle('unsure-list', !res.confident);
 
   if (res.quiet) {
-    ui.title.textContent = "Didn't hear anything";
+    ui.title.textContent = res.noSpeech ? "Didn't hear anyone talking" : "Didn't hear anything";
     ui.title.classList.add('unsure');
-    ui.langs.append(el('li', { className: 'note', textContent: 'Try again closer to the people talking.' }));
+    ui.langs.append(el('li', { className: 'note', textContent: res.noSpeech
+      ? 'Music and noise don’t count. Try again closer to the people talking.'
+      : 'Try again closer to the people talking.' }));
   } else {
     ui.title.textContent = res.confident ? 'This sounds like' : 'Not sure. Best guesses:';
     for (const { code, p } of res.top3) {
@@ -280,10 +282,11 @@ let speed = null;
 const sec = (ms) => `${(ms / 1000).toFixed(1)} s`;
 function renderSpeed() {
   if (!speed) return;
-  const { answer, words, wait, ecapa, whisperLoad, whisper } = speed;
+  const { answer, words, vad, wait, ecapa, whisperLoad, whisper } = speed;
   ui.speed.textContent = `Last check on this device: the answer came ${sec(answer)} after listening`
     + (words != null ? `, the words ${sec(words)} later` : '')
-    + `. Waiting for models ${sec(wait)}, language classifier ${sec(ecapa)}, loading Whisper ${sec(whisperLoad)}, Whisper ${sec(whisper)}.`;
+    + `. Speech detector ${sec(vad)}, waiting for models ${sec(wait)}, language classifier ${sec(ecapa)}, `
+    + `loading Whisper ${sec(whisperLoad)}, Whisper ${sec(whisper)}.`;
   ui.speed.hidden = false;
 }
 
@@ -350,7 +353,7 @@ if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
     if (models !== 'ready') await waitForModels();
     const t = performance.now();
     const res = await detect(samples.slice(0, 16000 * 8));
-    speed = res.ms ? { ...res.ms, id: res.id, answer: performance.now() - t } : null;
+    if (!res.quiet) speed = { ...res.ms, id: res.id, answer: performance.now() - t };
     showAnswer(res);
     setStatus('Tap to listen again.');
     return { ms: Math.round(performance.now() - t), ...res };
