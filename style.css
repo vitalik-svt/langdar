@@ -110,6 +110,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .block { margin-top: 1.4rem; padding-top: 1.1rem; border-top: 1px solid var(--line); }
 .block h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); }
 .words { margin: 0 0 .4rem; font-size: 1.15rem; }
+.words.pending { color: var(--muted); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .4; } }
 .note { margin: .4rem 0 0; font-size: .8rem; color: var(--muted); }
 .facts { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: .45rem 1rem; }
 .facts dt { color: var(--muted); font-size: .9rem; }

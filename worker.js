@@ -59,8 +59,8 @@ function onProgress(p) {
 }
 
 // iPhone Safari reloads a tab that uses too much memory, and a model briefly takes about twice its size while it
-// loads. So only one model is in memory at a time: each detection loads ECAPA, runs it and frees it, then does the
-// same with Whisper. After the first download both come from the browser cache.
+// loads. So only one model is in memory at a time: each detection runs ECAPA and frees it, then does the same with
+// Whisper. After the first download both come from the browser cache.
 const loadEcapa = () => PreTrainedModel.from_pretrained(ECAPA.id, {
   device: 'wasm', progress_callback: onProgress, revision: ECAPA.revision,
   config: { model_type: 'custom' }, subfolder: '', model_file_name: 'voxlingua107', dtype: 'int8',
@@ -98,22 +98,45 @@ function load() {
   return loading;
 }
 
+// The app asks for this when it starts recording, so ECAPA loads during the 8 s of listening, not after them.
+let ecapaNext = null;
+function prepare() {
+  if (!ecapaNext) {
+    ecapaNext = load().then(loadEcapa);
+    ecapaNext.catch(() => { ecapaNext = null; }); // the detection retries the load
+  }
+  return ecapaNext;
+}
+
 const top = (dist) => Object.entries(dist).sort((a, b) => b[1] - a[1]);
 
-async function detect(samples) {
+// Posts the language as soon as it is known, then the heard words as a second message.
+async function detect(id, samples) {
   let sum = 0;
   for (const x of samples) sum += x * x;
-  if (Math.sqrt(sum / samples.length) < QUIET_RMS) return { quiet: true };
+  if (Math.sqrt(sum / samples.length) < QUIET_RMS) { postMessage({ type: 'result', id, quiet: true }); return; }
+
+  const ms = {}; // time of each stage, shown in the app's Info screen
+  let t = performance.now();
+  const lap = (stage) => { const now = performance.now(); ms[stage] = Math.round(now - t); t = now; };
 
   // ECAPA: a pure language classifier over 107 languages (fbank features are computed inside the graph).
-  const e = await withModel(loadEcapa, async (ecapa) => Object.fromEntries(
-    softmax(Array.from((await ecapa({ audio: new Tensor('float32', samples, [1, samples.length]) })).logits.data))
-      .map((p, i) => [ECAPA_CODES[i], p]),
-  ));
+  const ecapa = await prepare();
+  ecapaNext = null; // the next check loads it again
+  lap('wait');
+  let e;
+  try {
+    const { logits } = await ecapa({ audio: new Tensor('float32', samples, [1, samples.length]) });
+    e = Object.fromEntries(softmax(Array.from(logits.data)).map((p, i) => [ECAPA_CODES[i], p]));
+  } finally {
+    await ecapa.dispose();
+  }
+  lap('ecapa');
 
   // The processor pads to 30 s; the encoder from this site takes just the 8 s window (a shorter clip stays padded).
   const input_features = (await processor(samples)).input_features.slice(null, null, [0, WINDOW_FRAMES]);
-  return withModel(loadWhisper, async (whisper) => {
+  await withModel(loadWhisper, async (whisper) => {
+    lap('whisperLoad');
     // Whisper: encoder once; one decoder step after <|startoftranscript|> gives the language distribution.
     const encOut = await whisper.sessions.model.run({ input_features: input_features.ort_tensor });
     const enc = new Tensor(encOut.last_hidden_state);
@@ -133,27 +156,39 @@ async function detect(samples) {
     for (const code in fused) fused[code] /= z;
     const ranked = top(fused);
     const confident = top(w)[0][0] === top(e)[0][0] || ranked[0][1] >= CONFIDENT_P;
-
-    let words = '';
     const lang = ranked[0][0];
-    if (confident && lang in w) {
+    const words = confident && lang in w;
+    lap('whisper');
+    postMessage({ type: 'result', id, top3: ranked.slice(0, 3).map(([code, p]) => ({ code, p })), confident, words, ms });
+    if (!words) return;
+
+    let text = '';
+    try {
       const ids = await whisper.generate({
         inputs: input_features, encoder_outputs: enc, language: lang, task: 'transcribe', max_new_tokens: 24,
       });
-      words = processor.tokenizer.batch_decode(ids, { skip_special_tokens: true })[0].trim();
+      text = processor.tokenizer.batch_decode(ids, { skip_special_tokens: true })[0].trim();
+    } finally {
+      lap('words');
+      postMessage({ type: 'words', id, text, ms: ms.words });
     }
-    return { top3: ranked.slice(0, 3).map(([code, p]) => ({ code, p })), confident, words };
   });
 }
 
-onmessage = async ({ data }) => {
+// One message at a time, so a new check never loads a model while the words of the last one are still running.
+let queue = Promise.resolve();
+onmessage = ({ data }) => { queue = queue.then(() => handle(data)); };
+async function handle(data) {
   try {
-    if (data.type === 'load') await load();
+    if (data.type === 'load') {
+      await load();
+      prepare();
+    }
     if (data.type === 'detect') {
       await load();
-      postMessage({ type: 'result', id: data.id, ...(await detect(data.samples)) });
+      await detect(data.id, data.samples);
     }
   } catch (err) {
     postMessage({ type: 'error', id: data.id, message: String(err?.message ?? err) });
   }
-};
+}
