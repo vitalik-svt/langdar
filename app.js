@@ -1,7 +1,8 @@
 import { languageName, isoCode, factsFor, wordsLookRight } from './languages.js';
 
 const LISTEN_MS = 8000;
-const MIN_SECONDS = 6; // shorter decoded clip = broken recording (iOS 26.0–26.1 MediaRecorder bug)
+const MIN_LISTEN_S = 3; // a second tap stops listening early; less than this is too little to tell a language
+const SHORTFALL_S = 2; // decoded clip this much shorter than the listening time = broken recording (iOS 26.0–26.1 bug)
 const HISTORY_KEY = 'langdar.history';
 const HISTORY_MAX = 10;
 const BUSY_KEY = 'langdar.busy'; // set while a check runs; still set on load = the browser reloaded the page mid-check
@@ -69,8 +70,10 @@ function detect(samples) {
   });
 }
 
-// ---- Recording: raw mic, 8 s, then every track is stopped ----
-async function record() {
+// ---- Recording: raw mic, 8 s or until a second tap, then every track is stopped ----
+let stopListening = null; // set while recording: a second tap calls it
+
+async function record(onStart) {
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new UserError("This browser can't record audio.");
   let stream;
   try {
@@ -87,16 +90,23 @@ async function record() {
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     const stopped = new Promise((resolve) => { rec.onstop = resolve; });
     rec.start();
-    await new Promise((resolve) => setTimeout(resolve, LISTEN_MS));
+    const start = performance.now();
+    onStart();
+    await new Promise((resolve) => {
+      stopListening = resolve;
+      setTimeout(resolve, LISTEN_MS);
+    });
+    stopListening = null;
     rec.stop();
     await stopped;
-    return new Blob(chunks, { type: rec.mimeType });
+    return { blob: new Blob(chunks, { type: rec.mimeType }), seconds: (performance.now() - start) / 1000 };
   } finally {
+    stopListening = null;
     stream.getTracks().forEach((t) => t.stop());
   }
 }
 
-async function decode(blob, minSeconds = MIN_SECONDS) {
+async function decode(blob, minSeconds) {
   const ctx = new AudioContext({ sampleRate: 16000 });
   try {
     const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
@@ -130,23 +140,30 @@ function waitForModels() {
 }
 
 async function listen() {
+  if (stopListening) { stopListening(); return; } // second tap while listening
   if (busy) return;
   busy = true;
   try { localStorage.setItem(BUSY_KEY, '1'); } catch { /* storage off */ }
   closeAnswer();
   prepareModels();
-  ui.listen.disabled = true;
-  ui.listen.style.setProperty('--listen-ms', `${LISTEN_MS}ms`);
-  ui.listen.classList.add('listening');
-  ui.label.textContent = 'Listening…';
-  setStatus('Hold the phone towards the voices.');
+  ui.listen.disabled = true; // until the microphone is on
+  setStatus('Starting the microphone…');
   try {
-    const blob = await record();
+    const { blob, seconds } = await record(() => {
+      // The ring starts only now: iPhone may first ask for microphone access.
+      ui.listen.disabled = false;
+      ui.listen.style.setProperty('--listen-ms', `${LISTEN_MS}ms`);
+      ui.listen.classList.add('listening');
+      ui.label.textContent = 'Listening…';
+      setStatus('Hold the phone towards the voices. Tap again to stop.');
+    });
     const heard = performance.now();
+    ui.listen.disabled = true;
     ui.listen.classList.remove('listening');
+    if (seconds < MIN_LISTEN_S) throw new UserError(`Too short to tell. Let Langdar listen for at least ${MIN_LISTEN_S} seconds.`);
     ui.listen.classList.add('thinking');
     ui.label.textContent = 'Thinking…';
-    const samples = await decode(blob);
+    const samples = await decode(blob, seconds - SHORTFALL_S);
     if (models !== 'ready') await waitForModels();
     setStatus('Comparing with 107 languages…');
     const res = await detect(samples);
