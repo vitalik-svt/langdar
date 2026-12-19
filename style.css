@@ -10,16 +10,20 @@
   --warn: #ffc56b;
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
+  /* one gap from the screen edges for the corner row: the same from the side and from the bottom */
+  --edge: max(1.25rem, var(--safe-b));
   color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
 html, body { height: 100%; }
+/* the page colour under everything, in case the gradient's box does not reach a screen edge */
+html { background: var(--bg); }
 body {
   margin: 0;
   font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
   color: var(--text);
-  background: radial-gradient(120% 80% at 50% 35%, var(--bg2), var(--bg) 70%) fixed;
+  background: radial-gradient(120% 80% at 50% 35%, var(--bg2), var(--bg) 70%);
   -webkit-tap-highlight-color: transparent;
   overflow: hidden;
 }
@@ -85,7 +89,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .sheet-body { overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 1.4rem 1.3rem .5rem; }
 .ok {
   /* side margins leave room for the corner buttons on the same row */
-  margin: .5rem 5.2rem calc(var(--safe-b) + 1.1rem);
+  margin: .5rem calc(var(--edge) + 4.1rem) var(--edge);
   height: 3.2rem; border: 0; border-radius: 14px;
   background: var(--accent); color: #062a22; font-weight: 700; font-size: 1.05rem;
 }
@@ -132,14 +136,14 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 /* Corner buttons: always on top */
 .corner {
-  position: fixed; z-index: 30; bottom: calc(var(--safe-b) + 1.1rem);
+  position: fixed; z-index: 30; bottom: var(--edge);
   width: 3.2rem; height: 3.2rem; border-radius: 50%;
   border: 1px solid var(--line); background: #151e3acc;
   backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
   display: grid; place-items: center;
 }
-.corner.left { left: 1.1rem; }
-.corner.right { right: 1.1rem; }
+.corner.left { left: var(--edge); }
+.corner.right { right: var(--edge); }
 .corner svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: var(--text); stroke-width: 1.8; stroke-linecap: round; }
 .corner[aria-expanded="true"] { background: var(--accent); border-color: var(--accent); }
 .corner[aria-expanded="true"] svg { stroke: #062a22; }
