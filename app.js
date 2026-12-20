@@ -277,7 +277,7 @@ function closeAnswer() {
   shown = null;
 }
 
-// ---- Speed of the last check, at the end of Info: to see where the time goes on a phone ----
+// ---- Speed of the last check, at the end of History: to see where the time goes on a phone ----
 let speed = null;
 const sec = (ms) => `${(ms / 1000).toFixed(1)} s`;
 function renderSpeed() {
@@ -317,8 +317,7 @@ function toggleScreen(screen, btn) {
     b.setAttribute('aria-expanded', 'false');
   }
   if (open) {
-    if (screen === ui.history) renderHistory();
-    if (screen === ui.info) renderSpeed();
+    if (screen === ui.history) { renderHistory(); renderSpeed(); }
     screen.hidden = false;
     screen.scrollTop = 0;
     btn.setAttribute('aria-expanded', 'true');

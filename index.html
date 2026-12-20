@@ -66,7 +66,6 @@
 
     <h3>How it works</h3>
     <p>Two open models listen to the same clip: <a href="https://huggingface.co/onnx-community/whisper-base" target="_blank" rel="noopener">Whisper base</a> (OpenAI, MIT licence) and a <a href="https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa" target="_blank" rel="noopener">VoxLingua107 language classifier</a> (SpeechBrain, Apache 2.0). Their answers are combined. A small speech detector (<a href="https://huggingface.co/onnx-community/silero-vad" target="_blank" rel="noopener">Silero VAD</a>, MIT licence) first checks that someone is talking: music and noise alone get “Didn’t hear anyone talking”. When the models don't agree well enough, Langdar says “Not sure”. Results are a guess and can be wrong, especially in noise or between close languages. To fit a phone, the models are trimmed copies, and if a phone still runs short of memory, Langdar switches to the smaller Whisper tiny. The first run downloads about 100 MB; after that it works from your device’s cache.</p>
-    <p id="speed" class="note" hidden></p>
 
     <h3>Facts</h3>
     <p>Speaker numbers and other facts are rounded and approximate, mostly from Wikipedia.</p>
@@ -79,6 +78,7 @@
     <p class="note">Your last 10 confident answers. Stored only on this device.</p>
     <ol id="history-list" class="history-list"></ol>
     <p id="history-empty" class="empty">Nothing yet. Tap the button and listen to someone talking.</p>
+    <p id="speed" class="note" hidden></p>
   </section>
 
   <button id="info-btn" class="corner left" type="button" aria-controls="info" aria-expanded="false" aria-label="About Langdar">
