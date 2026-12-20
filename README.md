@@ -27,7 +27,7 @@ To fit the memory a phone browser allows:
 
 If the browser still reloads the page mid-check (out of memory), Langdar switches to [Whisper tiny](https://huggingface.co/onnx-community/whisper-tiny) on that device.
 
-To answer sooner, the classifier loads while the app records, and the answer is shown as soon as the language is known; the heard words follow. Info shows how long the last check took on the device.
+To answer sooner, the classifier loads while the app records, and the answer is shown as soon as the language is known; the heard words follow. History shows how long the last check took on the device.
 
 ## Files
 - `index.html`, `style.css`: the screens.
